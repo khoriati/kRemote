@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_scope.dart';
 import '../../application/settings_service.dart';
+import 'about_screen.dart';
 
 /// Aparência e comportamento.
 class SettingsScreen extends StatelessWidget {
@@ -57,13 +58,13 @@ class SettingsScreen extends StatelessWidget {
               style: Theme.of(context).textTheme.titleSmall?.copyWith(color: Theme.of(context).colorScheme.primary),
             ),
             const SizedBox(height: 8),
-            const Card(
+            Card(
               child: ListTile(
-                leading: Icon(Icons.settings_remote),
-                title: Text('kRemote'),
-                subtitle: Text(
-                  'Controle remoto universal. Credenciais ficam apenas neste aparelho, em armazenamento seguro.',
-                ),
+                leading: const Icon(Icons.settings_remote),
+                title: const Text('kRemote'),
+                subtitle: const Text('Gratuito e de código aberto. Créditos, código-fonte e avisos.'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AboutScreen())),
               ),
             ),
           ],

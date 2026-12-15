@@ -18,6 +18,7 @@ import 'available_devices_sheet.dart';
 import 'debug_log_screen.dart';
 import 'devices_screen.dart';
 import 'pairing_sheet.dart';
+import 'about_screen.dart';
 import 'settings_screen.dart';
 
 /// Tela principal: seletor de dispositivo + controle.
@@ -269,6 +270,12 @@ class _RemoteScreenState extends State<RemoteScreen> with WidgetsBindingObserver
     if (_pairingOpen || _finderOpen) return;
     _pairingOpen = true;
     try {
+      final svc = AppScope.of(context).devices;
+      if (!svc.isPaired(d) && await svc.adoptPairing(d)) {
+        KLog.d('ui', '${d.name}: a TV já reconhece o app; emparelhamento dispensado');
+        return;
+      }
+      if (!mounted) return;
       final ok = await PairingSheet.show(context, d);
       KLog.d('ui', 'emparelhamento ${d.name} encerrado: ${ok == true ? 'sucesso' : 'cancelado/falha'}');
       if (ok == true && mounted) await _bind();
@@ -361,6 +368,7 @@ class _RemoteScreenState extends State<RemoteScreen> with WidgetsBindingObserver
                   'settings' => Navigator.of(
                     context,
                   ).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
+                  'about' => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const AboutScreen())),
                   _ => null,
                 },
                 itemBuilder: (_) => [
@@ -384,6 +392,10 @@ class _RemoteScreenState extends State<RemoteScreen> with WidgetsBindingObserver
                   const PopupMenuItem(
                     value: 'settings',
                     child: ListTile(leading: Icon(Icons.tune), title: Text('Aparência')),
+                  ),
+                  const PopupMenuItem(
+                    value: 'about',
+                    child: ListTile(leading: Icon(Icons.info_outline), title: Text('Sobre e créditos')),
                   ),
                 ],
               ),
