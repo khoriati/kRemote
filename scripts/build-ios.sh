@@ -75,7 +75,9 @@ case "$MODE" in
   $( [[ -n "${IOS_TEAM_ID:-}" ]] && echo "<key>teamID</key><string>${IOS_TEAM_ID}</string>" )
 </dict></plist>
 PLIST
-    flutter build ipa --release --build-name "$VERSION" --build-number "$NUMBER" \
+    # rsync do sistema primeiro: com o do Homebrew no PATH o Xcode falha na
+    # exportação com "exportArchive Copy failed".
+    PATH="/usr/bin:$PATH" flutter build ipa --release --build-name "$VERSION" --build-number "$NUMBER" \
       --obfuscate --split-debug-info=build/symbols/ios --export-options-plist build/ExportOptions.plist
     cp build/ios/ipa/*.ipa "$OUT/kremote-$VERSION.ipa"
     ok "IPA em $OUT"; ls -la "$OUT"

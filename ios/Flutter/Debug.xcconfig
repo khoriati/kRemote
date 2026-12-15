@@ -1,1 +1,4 @@
 #include "Generated.xcconfig"
+
+// O Flutter.framework de simulador não traz mais x86_64.
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64
