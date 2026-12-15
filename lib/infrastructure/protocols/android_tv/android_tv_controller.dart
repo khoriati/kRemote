@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import '../../../domain/entities/app_shortcut.dart';
 import '../../../domain/entities/connection_state.dart';
 import '../../../domain/entities/remote_key.dart';
@@ -107,7 +109,9 @@ class AndroidTvController extends BaseRemoteController {
     RemoteController? cast,
     WakeSource? bluetooth,
     this.retryDelays = defaultRetryDelays,
+    this.confirmDelays = defaultConfirmDelays,
     this.fallbackIdentity,
+    this.legacyIdentity,
     VoiceSource? voice,
   }) : _voice = voice, // ignore: prefer_initializing_formals
        _cast = cast, // ignore: prefer_initializing_formals
@@ -122,11 +126,25 @@ class AndroidTvController extends BaseRemoteController {
 
   /// Identidade única do app. Quando a TV recusa a identidade gravada neste
   /// cadastro (ex.: cadastro antigo com identidade própria, ou outro cadastro
-  /// da mesma TV emparelhado com a identidade do app), tenta-se esta antes
-  /// de pedir emparelhamento; se funcionar, [onIdentityUpgraded] é chamado
-  /// para o serviço regravar as credenciais.
+  /// da mesma TV emparelhado com a identidade do app) — ou quando o cadastro
+  /// não tem identidade gravada (cadastro novo/duplicado de uma TV que já
+  /// conhece o app, credencial perdida) —, tenta-se esta antes de pedir
+  /// emparelhamento; se funcionar, [onIdentityUpgraded] é chamado para o
+  /// serviço gravar as credenciais.
   final ClientIdentity? fallbackIdentity;
+
+  /// Identidade antiga do app (sujeito genérico), tentada por último.
+  final ClientIdentity? legacyIdentity;
   void Function(ClientIdentity)? onIdentityUpgraded;
+
+  /// Identidades a tentar, em ordem, sem repetição.
+  List<ClientIdentity> get _candidates {
+    final out = <ClientIdentity>[];
+    for (final c in [identity, fallbackIdentity, legacyIdentity]) {
+      if (c != null && !out.any(c.sameAs)) out.add(c);
+    }
+    return out;
+  }
 
   /// Microfone para busca por voz; `null` desabilita a capacidade.
   final VoiceSource? _voice;
@@ -338,6 +356,13 @@ class AndroidTvController extends BaseRemoteController {
   final List<Duration> retryDelays;
   static const defaultRetryDelays = [Duration(milliseconds: 600), Duration(milliseconds: 1500), Duration(seconds: 3)];
 
+  /// Esperas antes de reconfirmar uma recusa TLS da identidade gravada no
+  /// cadastro. Um emparelhamento já comprovado por sessão usa todas (três
+  /// recusas em ≈4,5 s); um ainda não comprovado, só a primeira. As demais
+  /// identidades (do app, antiga) são meras tentativas: uma recusa basta.
+  final List<Duration> confirmDelays;
+  static const defaultConfirmDelays = [Duration(milliseconds: 1500), Duration(seconds: 3)];
+
   /// Compatibilidade: tentativas de conexão (= esperas + 1).
   int get connectAttempts => retryDelays.length + 1;
 
@@ -368,23 +393,26 @@ class AndroidTvController extends BaseRemoteController {
   Future<void> connect() async {
     if (currentState == DeviceConnectionState.connected) return;
     if (_ready != null && !_ready!.isCompleted) return _ready!.future;
-    final id = identity;
-    if (id == null) {
+    final candidates = _candidates;
+    if (candidates.isEmpty) {
       _ready = Completer<void>();
       setState(DeviceConnectionState.needsPairing);
       const err = PairingException('Dispositivo precisa ser emparelhado');
       _completeReadyError(err);
       throw err;
     }
+    final own = identity;
+    if (own == null) log('cadastro sem identidade gravada; verificando se a TV já reconhece o app');
+    var index = 0;
     var rejections = 0;
-    var current = id;
-    var triedFallback = false;
-    for (var attempt = 1; ; attempt++) {
+    var closes = 0;
+    while (true) {
+      final current = candidates[index];
       try {
-        await _attemptConnect(current);
+        await attemptConnect(current);
         if (!current.sameAs(identity)) {
           identity = current;
-          log('TV aceitou a identidade do app (${current.shortFingerprint}); credenciais do cadastro atualizadas');
+          log('TV aceitou a identidade ${current.shortFingerprint}; credenciais do cadastro atualizadas');
           onIdentityUpgraded?.call(current);
         }
         if (!_everConnected) {
@@ -394,28 +422,36 @@ class AndroidTvController extends BaseRemoteController {
         return;
       } on PairingException {
         if (_disposed) rethrow;
-        // Evidência TLS de recusa: confirma uma segunda vez antes de pedir
-        // emparelhamento — um alerta isolado já foi visto com a TV acordando.
-        if (++rejections < 2) {
+        // Evidência TLS de recusa. Para a identidade gravada no cadastro,
+        // reconfirma antes de desistir dela — um alerta isolado já foi visto
+        // com a TV acordando —, com mais insistência se o emparelhamento já
+        // produziu sessão.
+        final confirms = !current.sameAs(own)
+            ? const <Duration>[]
+            : everConnected
+            ? confirmDelays
+            : confirmDelays.take(1).toList();
+        if (rejections < confirms.length) {
           log('TV recusou o certificado ${current.shortFingerprint} (alerta TLS); confirmando');
-          await Future<void>.delayed(const Duration(milliseconds: 1500));
+          await Future<void>.delayed(confirms[rejections++]);
           continue;
         }
-        final fb = fallbackIdentity;
-        if (!triedFallback && fb != null && !fb.sameAs(current)) {
-          triedFallback = true;
+        if (index + 1 < candidates.length) {
+          index++;
           rejections = 0;
-          current = fb;
-          log('recusa confirmada; tentando a identidade do app (${fb.shortFingerprint})');
+          log(
+            'recusa de ${current.shortFingerprint} confirmada; tentando a identidade '
+            '${candidates[index].shortFingerprint}',
+          );
           continue;
         }
-        log('recusa confirmada para ${current.shortFingerprint}: emparelhamento necessário');
+        log('nenhuma das ${candidates.length} identidade(s) é reconhecida pela TV: emparelhamento necessário');
         rethrow;
       } on ClosedDuringConnectException catch (e) {
         if (_disposed) rethrow;
-        if (attempt <= retryDelays.length) {
-          log('TV fechou a conexão na abertura (tentativa $attempt/$connectAttempts); repetindo');
-          await Future<void>.delayed(retryDelays[attempt - 1]);
+        if (closes < retryDelays.length) {
+          log('TV fechou a conexão na abertura (tentativa ${closes + 1}/$connectAttempts); repetindo');
+          await Future<void>.delayed(retryDelays[closes++]);
           continue;
         }
         if (!everConnected) {
@@ -436,7 +472,13 @@ class AndroidTvController extends BaseRemoteController {
     }
   }
 
-  Future<void> _attemptConnect(ClientIdentity id) async {
+  /// Uma tentativa de abrir a sessão com [id]. Lança [PairingException] se a
+  /// TV recusou o certificado (alerta TLS), [ClosedDuringConnectException] se
+  /// a conexão caiu na abertura. Sobrescrevível nos testes, que não têm como
+  /// reproduzir o alerta TLS da TV real.
+  @protected
+  @visibleForTesting
+  Future<void> attemptConnect(ClientIdentity id) async {
     _ready = Completer<void>();
     setState(DeviceConnectionState.connecting);
     log('conectando com identidade ${id.shortFingerprint}');

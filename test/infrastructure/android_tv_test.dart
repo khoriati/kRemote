@@ -435,6 +435,132 @@ void main() {
       expect(upgraded, isNull);
     });
 
+    const fastConfirms = [Duration(milliseconds: 20), Duration(milliseconds: 20)];
+
+    test('cadastro sem identidade: TV que já reconhece o app conecta sem emparelhar', () async {
+      final server = FakeRemoteServer(tv, trustedClientPem: client.certificatePem);
+      await server.start();
+      addTearDown(server.close);
+      final dev = device(port: server.port);
+      ClientIdentity? adopted;
+      final c = AndroidTvController(
+        dev,
+        null,
+        TlsTrust(deviceId: dev.id, store: MemoryPinStore()),
+        retryDelays: fastRetries,
+        fallbackIdentity: client,
+      )..onIdentityUpgraded = (id) => adopted = id;
+      addTearDown(c.dispose);
+      await c.connect();
+      expect(c.currentState, DeviceConnectionState.connected);
+      expect(adopted?.sameAs(client), isTrue);
+      expect(c.identity?.sameAs(client), isTrue);
+    });
+
+    test('cadastro sem identidade e TV que não conhece o app: uma recusa por identidade basta', () async {
+      final legacy = ClientIdentity.generate();
+      final server = FakeRemoteServer(tv, trustedClientPem: client.certificatePem);
+      await server.start();
+      addTearDown(server.close);
+      final dev = device(port: server.port);
+      final c = _ScriptedTv(
+        dev,
+        null,
+        TlsTrust(deviceId: dev.id, store: MemoryPinStore()),
+        rejected: [client, legacy],
+        confirmDelays: fastConfirms,
+        fallbackIdentity: client,
+        legacyIdentity: legacy,
+      );
+      addTearDown(c.dispose);
+      await expectLater(c.connect(), throwsA(isA<PairingException>()));
+      expect(c.attempts.map((i) => i.shortFingerprint), [client.shortFingerprint, legacy.shortFingerprint]);
+    });
+
+    test('identidade do cadastro recusada com alerta TLS → identidade do app → identidade antiga', () async {
+      final own = ClientIdentity.generate();
+      final app = ClientIdentity.generate();
+      // A "TV" só conhece a identidade antiga do app (client).
+      final server = FakeRemoteServer(tv, trustedClientPem: client.certificatePem);
+      await server.start();
+      addTearDown(server.close);
+      final dev = device(port: server.port);
+      ClientIdentity? upgraded;
+      final c = _ScriptedTv(
+        dev,
+        own,
+        TlsTrust(deviceId: dev.id, store: MemoryPinStore()),
+        rejected: [own, app],
+        confirmDelays: fastConfirms,
+        fallbackIdentity: app,
+        legacyIdentity: client,
+      )..onIdentityUpgraded = (id) => upgraded = id;
+      addTearDown(c.dispose);
+      await c.connect();
+      expect(c.currentState, DeviceConnectionState.connected);
+      expect(upgraded?.sameAs(client), isTrue);
+      // Sem sessão comprovada: a do cadastro é reconfirmada uma vez; as demais, não.
+      expect(c.attempts.where(own.sameAs).length, 2);
+      expect(c.attempts.where(app.sameAs).length, 1);
+    });
+
+    test('emparelhamento comprovado: recusa TLS é reconfirmada duas vezes antes de pedir emparelhamento', () async {
+      final dev = RemoteDevice(
+        id: 'dev-1',
+        name: 'TV',
+        host: '127.0.0.1',
+        port: 1,
+        protocol: RemoteProtocol.androidTv,
+        lastConnectedAt: DateTime(2026, 10, 1),
+      );
+      final c = _ScriptedTv(
+        dev,
+        client,
+        TlsTrust(deviceId: dev.id, store: MemoryPinStore()),
+        rejected: [client],
+        confirmDelays: fastConfirms,
+      );
+      addTearDown(c.dispose);
+      await expectLater(c.connect(), throwsA(isA<PairingException>()));
+      expect(c.attempts.length, 3);
+    });
+
+    test('alerta TLS isolado (TV acordando) não pede emparelhamento: a reconfirmação conecta', () async {
+      final server = FakeRemoteServer(tv, trustedClientPem: client.certificatePem);
+      await server.start();
+      addTearDown(server.close);
+      final dev = device(port: server.port);
+      final c = _ScriptedTv(
+        dev,
+        client,
+        TlsTrust(deviceId: dev.id, store: MemoryPinStore()),
+        rejected: [client],
+        rejectOnlyFirst: 1,
+        confirmDelays: fastConfirms,
+      );
+      addTearDown(c.dispose);
+      await c.connect();
+      expect(c.currentState, DeviceConnectionState.connected);
+      expect(c.attempts.length, 2);
+    });
+
+    test('identidade nova tem sujeito único; a antiga (CN=kRemote) é reconhecida como genérica', () {
+      expect(client.hasLegacySubject, isFalse);
+      expect(ClientIdentity.uniqueCommonName(), isNot(ClientIdentity.uniqueCommonName()));
+      expect(ClientIdentity.generate(commonName: 'kRemote').hasLegacySubject, isTrue);
+    });
+
+    test('certificado efêmero (Cast) não é fixado nem comparado', () async {
+      final pins = MemoryPinStore()..pins['x'] = 'a' * 64;
+      final trust = TlsTrust.ephemeral(deviceId: 'x', store: pins);
+      await trust.load();
+      expect(trust.hasPin, isFalse, reason: 'pin gravado por versões antigas é ignorado');
+      final fresh = TlsTrust.ephemeral(deviceId: 'y', store: pins);
+      await fresh.load();
+      await fresh.commit();
+      expect(pins.pins.containsKey('y'), isFalse);
+    });
+
     test('certificado gerado já é válido há um ano (relógio da TV atrasado)', () {
       final data = X509Utils.x509CertificateFromPem(client.certificatePem);
       final validity = data.tbsCertificate!.validity;
@@ -752,5 +878,36 @@ class _FakeVoiceSource implements VoiceSource {
     stopped++;
     await _ctrl?.close();
     _ctrl = null;
+  }
+}
+
+/// Controlador cuja "TV" recusa certas identidades com alerta TLS — o que o
+/// servidor falso (que apenas fecha a conexão) não reproduz.
+class _ScriptedTv extends AndroidTvController {
+  _ScriptedTv(
+    super.device,
+    super.identity,
+    super.trust, {
+    required this.rejected,
+    this.rejectOnlyFirst,
+    super.confirmDelays,
+    super.fallbackIdentity,
+    super.legacyIdentity,
+  });
+
+  final List<ClientIdentity> rejected;
+
+  /// Se informado, só as primeiras N tentativas são recusadas.
+  final int? rejectOnlyFirst;
+  final attempts = <ClientIdentity>[];
+
+  @override
+  Future<void> attemptConnect(ClientIdentity id) {
+    attempts.add(id);
+    final limit = rejectOnlyFirst;
+    if (rejected.any(id.sameAs) && (limit == null || attempts.length <= limit)) {
+      throw const PairingException('Dispositivo precisa ser emparelhado');
+    }
+    return super.attemptConnect(id);
   }
 }

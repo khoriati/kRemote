@@ -12,6 +12,7 @@ import 'package:kremote/infrastructure/controller_factory.dart';
 import 'package:kremote/infrastructure/protocols/android_tv/android_tv_certificate.dart';
 import 'package:kremote/infrastructure/protocols/bluetooth_hid/bluetooth_hid_channel.dart';
 import 'package:kremote/presentation/screens/home_screen.dart';
+import 'package:kremote/presentation/screens/about_screen.dart';
 import 'package:kremote/presentation/widgets/dpad.dart';
 import 'package:kremote/presentation/widgets/remote_button.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -69,7 +70,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Sala'), findsOneWidget);
     expect(find.byType(DPad), findsOneWidget);
-    // Sem credenciais o fluxo de emparelhamento abre sozinho; cancelamos para seguir.
+    // Sem credenciais o app primeiro verifica se a TV já o reconhece (E/S
+    // real); sem resposta, o fluxo de emparelhamento abre sozinho.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.pumpAndSettle();
     expect(find.text('Emparelhar com Sala'), findsOneWidget);
     await tester.tap(find.text('Cancelar'));
     await tester.pumpAndSettle();
@@ -78,6 +82,8 @@ void main() {
     await tester.tap(find.text('Sala'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Quarto').last);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
     await tester.pumpAndSettle();
     expect(
       find.text('Emparelhar com Quarto'),
@@ -154,5 +160,16 @@ void main() {
     );
     await tester.tap(find.byType(RemoteButton));
     expect(taps, 0);
+  });
+
+  testWidgets('Sobre e créditos declara gratuidade, código aberto e o repositório', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: AboutScreen()));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('é e sempre será gratuito e de código aberto'), findsOneWidget);
+    expect(find.text('github.com/khoriati/kRemote'), findsOneWidget);
+    expect(find.text('Marcos Khoriati (KHORI)'), findsOneWidget);
+    expect(find.text('linkedin.com/in/khoriati'), findsOneWidget);
+    await tester.scrollUntilVisible(find.textContaining('projeto independente'), 200);
+    expect(find.textContaining('projeto independente'), findsOneWidget);
   });
 }

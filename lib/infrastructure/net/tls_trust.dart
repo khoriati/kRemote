@@ -11,8 +11,18 @@ import '../../domain/ports/certificate_pin_store.dart';
 /// - Se não existe e [trustOnFirstUse] é verdadeiro, o primeiro certificado
 ///   visto é aceito e fixado ao chamar [commit].
 /// - Caso contrário a conexão é recusada.
+///
+/// Com [pinned] falso nada é fixado nem comparado: é o caso do receptor Cast
+/// (porta 8009), cujo certificado é efêmero — o aparelho gera outro a cada
+/// ~2 dias. Fixá-lo faz o canal ser recusado "de um dia para o outro".
 class TlsTrust {
-  TlsTrust({required this.deviceId, required this.store, this.trustOnFirstUse = true});
+  TlsTrust({required this.deviceId, required this.store, this.trustOnFirstUse = true, this.pinned = true});
+
+  /// Política para certificados efêmeros: aceita sem fixar.
+  TlsTrust.ephemeral({required this.deviceId, required this.store}) : trustOnFirstUse = true, pinned = false;
+
+  /// Fixa (e exige) a impressão digital do certificado do aparelho.
+  final bool pinned;
 
   final String deviceId;
   final CertificatePinStore store;
@@ -25,7 +35,7 @@ class TlsTrust {
 
   /// Deve ser chamado antes de abrir a conexão (callbacks TLS são síncronos).
   Future<void> load() async {
-    _pinned = await store.read(deviceId);
+    _pinned = pinned ? await store.read(deviceId) : null;
     _loaded = true;
     _mismatch = false;
   }
@@ -56,7 +66,7 @@ class TlsTrust {
 
   /// Persiste a impressão digital aceita no primeiro uso.
   Future<void> commit() async {
-    if (_pinned == null && _seen != null) {
+    if (pinned && _pinned == null && _seen != null) {
       await store.write(deviceId, _seen!);
       _pinned = _seen;
     }

@@ -45,24 +45,44 @@ class ControllerFactory {
 
   /// Chave (no CredentialStore) da identidade única do app para Android TV.
   static const appIdentityKey = 'app:android-tv-identity';
+
+  /// Chave da identidade com sujeito único, criada quando a gravada em
+  /// [appIdentityKey] ainda tem o sujeito genérico das versões antigas.
+  static const uniqueIdentityKey = 'app:android-tv-identity:v2';
   Future<ClientIdentity>? _identityFuture;
 
   /// Identidade do cliente Android TV compartilhada por todos os aparelhos
-  /// (como faz o app Google Home). Gerada uma única vez, em isolate, e
-  /// guardada em armazenamento seguro. Chamar cedo aquece o cache.
+  /// (como faz o app Google Home), usada em todo emparelhamento novo. Gerada
+  /// uma única vez, em isolate, com sujeito único por instalação, e guardada
+  /// em armazenamento seguro. Chamar cedo aquece o cache.
   Future<ClientIdentity> appIdentity() => _identityFuture ??= _loadOrCreateIdentity();
 
+  /// Identidade antiga do app (sujeito genérico `CN=kRemote`), se existir.
+  /// Não é usada em emparelhamentos novos, mas a TV pode ainda reconhecê-la:
+  /// o controlador a tenta antes de pedir emparelhamento.
+  Future<ClientIdentity?> legacyIdentity() async {
+    final old = ClientIdentity.fromCredentials(await credentials.read(appIdentityKey));
+    return old != null && old.hasLegacySubject ? old : null;
+  }
+
   Future<ClientIdentity> _loadOrCreateIdentity() async {
-    final existing = ClientIdentity.fromCredentials(await credentials.read(appIdentityKey));
-    if (existing != null) return existing;
+    final unique = ClientIdentity.fromCredentials(await credentials.read(uniqueIdentityKey));
+    if (unique != null) return unique;
+    final old = ClientIdentity.fromCredentials(await credentials.read(appIdentityKey));
+    if (old != null && !old.hasLegacySubject) return old;
     final sw = Stopwatch()..start();
     final fresh = await ClientIdentity.generateAsync();
-    KLog.d('identity', 'identidade Android TV gerada em ${sw.elapsedMilliseconds} ms');
-    await credentials.write(appIdentityKey, fresh.toCredentials());
+    KLog.d('identity', 'identidade Android TV ${fresh.shortFingerprint} gerada em ${sw.elapsedMilliseconds} ms');
+    // A antiga fica onde está: cadastros já emparelhados seguem com ela.
+    await credentials.write(old == null ? appIdentityKey : uniqueIdentityKey, fresh.toCredentials());
     return fresh;
   }
 
   TlsTrust _trust(RemoteDevice d) => TlsTrust(deviceId: d.id, store: pins);
+
+  /// O certificado do receptor Cast é efêmero (trocado a cada ~2 dias):
+  /// fixá-lo quebraria volume, despertar e consulta de apps no dia seguinte.
+  TlsTrust _castTrust(RemoteDevice d) => TlsTrust.ephemeral(deviceId: d.id, store: pins);
 
   /// Mesma Google TV vista como receptor Cast (porta 8009), para volume.
   static RemoteDevice _castTwin(RemoteDevice d) => RemoteDevice(
@@ -81,13 +101,14 @@ class ControllerFactory {
         ClientIdentity.fromCredentials(creds),
         _trust(d),
         fallbackIdentity: await appIdentity(),
+        legacyIdentity: await legacyIdentity(),
         voice: voiceSource,
-        cast: CastController(_castTwin(d), _trust(_castTwin(d))),
+        cast: CastController(_castTwin(d), _castTrust(_castTwin(d))),
         bluetooth: d.bluetoothAddress != null && (_bluetooth?.isPlatformSupported ?? false)
             ? BluetoothHidWaker(d.bluetoothAddress!, channel: _bluetooth!)
             : null,
       ),
-      RemoteProtocol.cast => CastController(d, _trust(d)),
+      RemoteProtocol.cast => CastController(d, _castTrust(d)),
       RemoteProtocol.samsungTizen => SamsungController(d, creds?['token'], _trust(d)),
       RemoteProtocol.lgWebOs => LgController(d, creds?['clientKey'], _trust(d)),
       RemoteProtocol.roku => RokuController(d),

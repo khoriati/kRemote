@@ -118,17 +118,19 @@ class AndroidTvPairingFlow implements PairingFlow {
     } catch (_) {
       // sem nome de host disponível
     }
+    // O sufixo derivado da identidade vai sempre: nomes de host genéricos
+    // ("iPhone", "localhost") se repetem entre celulares.
+    final suffix = identity == null
+        ? ''
+        : ' ${crypto.sha256.convert(identity.certificatePem.codeUnits).toString().substring(0, 4).toUpperCase()}';
     if (host.isNotEmpty && host.toLowerCase() != 'localhost') {
-      return 'kRemote ($host)'.length <= 40 ? 'kRemote ($host)' : 'kRemote (${host.substring(0, 30)})';
+      return 'kRemote (${host.length <= 24 ? host : host.substring(0, 24)})$suffix';
     }
     final os = Platform.isIOS
         ? 'iPhone'
         : Platform.isAndroid
         ? 'Android'
         : Platform.operatingSystem;
-    final suffix = identity == null
-        ? ''
-        : ' ${crypto.sha256.convert(identity.certificatePem.codeUnits).toString().substring(0, 4).toUpperCase()}';
     return 'kRemote $os$suffix';
   }
 

@@ -8,6 +8,7 @@ import '../../domain/errors.dart';
 import 'add_device_screen.dart';
 import 'available_devices_sheet.dart';
 import 'debug_log_screen.dart';
+import 'about_screen.dart';
 import 'devices_screen.dart';
 import 'remote_screen.dart';
 import 'settings_screen.dart';
@@ -106,6 +107,7 @@ class HomeScreenState extends State<HomeScreen> {
               'devices' => _push(const DevicesScreen()),
               'settings' => _push(const SettingsScreen()),
               'debug' => _push(const DebugLogScreen()),
+              'about' => _push(const AboutScreen()),
               _ => null,
             },
             itemBuilder: (_) => const [
@@ -120,6 +122,10 @@ class HomeScreenState extends State<HomeScreen> {
               PopupMenuItem(
                 value: 'debug',
                 child: ListTile(leading: Icon(Icons.bug_report), title: Text('Diagnóstico')),
+              ),
+              PopupMenuItem(
+                value: 'about',
+                child: ListTile(leading: Icon(Icons.info_outline), title: Text('Sobre e créditos')),
               ),
             ],
           ),
