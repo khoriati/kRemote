@@ -506,7 +506,15 @@ class DeviceService extends ChangeNotifier {
     _controllers[d.id] = c;
     if (c is AndroidTvController) {
       c.onFirstConnected = () => unawaited(_markConnected(d.id));
-      c.onIdentityUpgraded = (id) => unawaited(_creds.write(d.id, id.toCredentials()));
+      c.onIdentityUpgraded = (id) {
+        unawaited(_creds.write(d.id, id.toCredentials()));
+        if (_paired[d.id] != true) {
+          // A TV já reconhecia o app: o cadastro passa a emparelhado sem
+          // que nenhum código tenha sido pedido.
+          _paired[d.id] = true;
+          notifyListeners();
+        }
+      };
       final own = c.identity;
       final app = c.fallbackIdentity;
       if (own != null && app != null && !own.sameAs(app)) {
@@ -534,6 +542,22 @@ class DeviceService extends ChangeNotifier {
   }
 
   RemoteController? controllerIfCreated(RemoteDevice d) => _controllers[d.id];
+
+  /// Antes de abrir o emparelhamento de um cadastro sem credenciais, verifica
+  /// se a TV já reconhece a identidade do app (cadastro duplicado depois de
+  /// uma troca de rede, credencial perdida, TV recadastrada). Abrir o fluxo
+  /// é o que faz a TV exibir o código — só deve acontecer quando ela de fato
+  /// não conhece o app. Retorna verdadeiro se a sessão foi estabelecida.
+  Future<bool> adoptPairing(RemoteDevice d) async {
+    if (d.protocol != RemoteProtocol.androidTv) return false;
+    try {
+      await connect(d);
+      return isPaired(d);
+    } on RemoteException catch (e) {
+      KLog.d('devices', '${d.name}: TV não reconhece o app sem emparelhar (${e.message})');
+      return false;
+    }
+  }
 
   Future<void> connect(RemoteDevice d) async => (await controller(d)).connect();
 

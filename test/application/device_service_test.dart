@@ -10,6 +10,7 @@ import 'package:kremote/infrastructure/protocols/android_tv/android_tv_certifica
 import 'package:kremote/infrastructure/protocols/android_tv/android_tv_controller.dart';
 import 'package:kremote/infrastructure/protocols/roku/roku_controller.dart';
 
+import '../support/fake_android_tv.dart';
 import '../support/fakes.dart';
 
 void main() {
@@ -111,6 +112,43 @@ void main() {
       final again = await ControllerFactory(credentials: creds, pins: pins).appIdentity();
       expect(again.certificatePem, a.certificatePem);
     }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test(
+      'identidade antiga de sujeito genérico é preservada e uma única é criada para novos emparelhamentos',
+      () async {
+        final old = ClientIdentity.generate(commonName: 'kRemote');
+        creds.data[ControllerFactory.appIdentityKey] = old.toCredentials();
+        final factory = ControllerFactory(credentials: creds, pins: pins);
+        final fresh = await factory.appIdentity();
+        expect(fresh.sameAs(old), isFalse);
+        expect(fresh.hasLegacySubject, isFalse);
+        expect((await factory.legacyIdentity())?.sameAs(old), isTrue);
+        expect(ClientIdentity.fromCredentials(creds.data[ControllerFactory.appIdentityKey])?.sameAs(old), isTrue);
+        final again = await ControllerFactory(credentials: creds, pins: pins).appIdentity();
+        expect(again.sameAs(fresh), isTrue);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test(
+      'cadastro sem credenciais de TV que já reconhece o app é adotado sem emparelhar',
+      () async {
+        final tv = ClientIdentity.generate(commonName: 'atvremote');
+        final factory = ControllerFactory(credentials: creds, pins: pins, voice: () => null);
+        final app = await factory.appIdentity();
+        final server = FakeRemoteServer(tv, trustedClientPem: app.certificatePem);
+        await server.start();
+        addTearDown(server.close);
+        final s = DeviceService(repository: repo, credentials: creds, pins: pins, factory: factory);
+        addTearDown(s.dispose);
+        final d = await s.add(device(id: 'novo', port: server.port));
+        expect(s.isPaired(d), isFalse);
+        expect(await s.adoptPairing(d), isTrue);
+        expect(s.isPaired(d), isTrue);
+        expect(ClientIdentity.fromCredentials(creds.data['novo'])?.sameAs(app), isTrue);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
 
     test('protocolo sem emparelhamento é sempre "emparelhado", mesmo após resetTrust', () async {
       final cast = device(id: 'c', protocol: RemoteProtocol.cast, port: 8009);
